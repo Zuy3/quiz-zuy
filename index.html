@@ -1,884 +1,111 @@
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Diagnostico Gratuito - Barriga Chapada em 7 Dias</title>
-<meta name="description" content="Descubra a causa exata do seu inchaco e receba um protocolo personalizado com chas naturais.">
-<script>!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');fbq('init','1242713591247490');fbq('track','PageView');</script>
-<noscript><img height="1" width="1" style="display:none" src="https://www.facebook.com/tr?id=1242713591247490&ev=PageView&noscript=1"/></noscript>
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-Z2TZQJLE7L"></script>
-<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-Z2TZQJLE7L');</script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-<style>
-:root{
-  --v:#1a7a54;--vc:#e8f5ee;--vm:#9fcdb8;--ve:#0f4f35;
-  --lo:#d4572a;--lc:#fdf0ea;
-  --cr:#faf8f4;--cd:#f0ede6;
-  --td:#1c1c1a;--tm:#4a4a46;--ts:#7a7a74;--bd:#e2ddd6;
-  --gold:#c9860a;--goldbg:#fff8e6;
-  --r:14px;--rs:8px;
-}
-*{box-sizing:border-box;margin:0;padding:0}
-html{scroll-behavior:smooth}
-body{font-family:'DM Sans',sans-serif;background:var(--cr);color:var(--td);min-height:100vh;-webkit-font-smoothing:antialiased;}
-.wrap{max-width:520px;margin:0 auto;padding:24px 20px 60px;}
+// Cloudflare Worker "API zuyzelia" — quiz Barriga Chapada
+// Rotas:
+//   POST /lead     -> chamado pelo quiz (nome, e-mail, consentimento, utm)
+//   POST /hotmart  -> chamado pelo webhook da Hotmart (compra, Pix pendente, reembolso)
+// Variáveis (Settings > Variables and Secrets, tipo "Secret"):
+//   EO_API_KEY  = chave da API do EmailOctopus
+//   EO_LIST_ID  = 749c1e6c-e68a-11f1-bc9e-21200a5a1eff
+//   HOTTOK      = hottok da Hotmart (Ferramentas > Webhook > Autenticação)
+//   ALLOWED_ORIGIN = https://quiz-zuy-silva-emagrecer.ai.studio
 
-/* HEADER FIXO */
-.qheader{background:#0f4f35;padding:10px 20px;text-align:center;position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:center;gap:8px;}
-.qheader-label{font-size:13px;font-weight:600;color:#fff;letter-spacing:0.04em;}
-.qheader-bar{height:3px;background:rgba(255,255,255,0.2);border-radius:3px;overflow:hidden;margin-top:6px;}
-.qheader-fill{height:100%;background:#f0a020;border-radius:3px;transition:width 0.5s ease;}
+const EO = "https://api.emailoctopus.com";
 
-/* TOPO */
-.topo{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:24px;font-family:'Lora',serif;font-size:13px;color:var(--v);letter-spacing:0.03em;}
-.dot{width:6px;height:6px;border-radius:50%;background:var(--v);opacity:0.5;}
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const cors = {
+      "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
+      "Access-Control-Allow-Methods": "POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
+    };
+    if (req.method === "OPTIONS") return new Response(null, { headers: cors });
+    if (req.method !== "POST") return json({ error: "method" }, 405, cors);
 
-/* STEPS */
-.step{display:none}
-.step.active{display:block;animation:fu 0.35s ease}
-@keyframes fu{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+    try {
+      if (url.pathname === "/lead") return await lead(req, env, cors);
+      if (url.pathname === "/hotmart") return await hotmart(req, env);
+      return json({ error: "not_found" }, 404, cors);
+    } catch (e) {
+      return json({ error: "server", detail: String(e) }, 500, cors);
+    }
+  },
+};
 
-/* HEADER */
-.hdr{text-align:center;margin-bottom:24px}
-.badge{display:inline-flex;align-items:center;gap:6px;background:var(--vc);color:var(--ve);font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;padding:5px 14px;border-radius:20px;margin-bottom:14px;}
-.bdot{width:6px;height:6px;border-radius:50%;background:var(--v);display:inline-block;}
-.hdr h1,.hdr h2{font-family:'Lora',serif;font-weight:600;color:var(--td);line-height:1.35;margin-bottom:10px;}
-.hdr h1{font-size:26px}.hdr h2{font-size:21px}
-.hdr em{color:var(--v);font-style:italic;}
-.hdr p{font-size:14px;color:var(--ts);line-height:1.6}
+// ---------- /lead ----------
+async function lead(req, env, cors) {
+  const b = await req.json();
+  const email = String(b.email || "").trim().toLowerCase();
+  const nome = String(b.nome || "").trim().slice(0, 60);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "email" }, 400, cors);
 
-/* METRICAS */
-.mtr{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:24px;}
-.mc{background:#fff;border:1px solid var(--bd);border-radius:var(--r);padding:14px 10px;text-align:center;}
-.mn{font-family:'Lora',serif;font-size:20px;font-weight:600;color:var(--v);display:block;margin-bottom:2px;}
-.ml{font-size:11px;color:var(--ts);line-height:1.3}
+  const consent = b.consentimento === true;
+  const hoje = new Date().toISOString().slice(0, 10);
 
-/* PERGUNTA */
-.qtransition{font-size:13px;color:var(--ts);font-style:italic;margin-bottom:4px;}
-.qtext{font-family:'Lora',serif;font-size:20px;font-weight:600;line-height:1.4;color:var(--td);margin-bottom:6px;}
-.qsub{font-size:13px;color:var(--ts);margin-bottom:18px;line-height:1.5;}
-
-/* OPCOES */
-.opts{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
-.opt{display:flex;align-items:center;gap:14px;background:#fff;border:1.5px solid var(--bd);border-radius:var(--r);padding:14px 16px;cursor:pointer;transition:all 0.2s;-webkit-tap-highlight-color:transparent;}
-.opt:hover{border-color:var(--vm);background:var(--vc)}
-.opt.sel{border-color:var(--v);background:var(--vc)}
-.oicon{width:38px;height:38px;border-radius:10px;flex-shrink:0;background:var(--cd);display:flex;align-items:center;justify-content:center;font-size:18px;}
-.opt.sel .oicon{background:rgba(26,122,84,0.15)}
-.obody{flex:1}
-.omain{font-size:15px;color:var(--td);line-height:1.4;font-weight:500}
-.ohint{font-size:12px;color:var(--ts);margin-top:3px}
-
-/* STAT VERDE */
-.qstat{font-size:12px;color:var(--v);font-style:italic;text-align:center;margin-bottom:18px;padding:0 8px;line-height:1.5;}
-
-/* BOTOES */
-.nextbtn{width:100%;padding:17px;background:var(--v);color:#fff;border:none;border-radius:var(--r);font-size:16px;font-weight:600;font-family:'DM Sans',sans-serif;cursor:pointer;opacity:0.35;pointer-events:none;transition:all 0.2s;}
-.nextbtn.ok{opacity:1;pointer-events:auto}
-.nextbtn.ok:hover{background:var(--ve);transform:translateY(-1px)}
-.startbtn{width:100%;padding:18px;background:var(--v);color:#fff;border:none;border-radius:var(--r);font-size:17px;font-weight:600;font-family:'DM Sans',sans-serif;cursor:pointer;transition:all 0.2s;margin-bottom:10px;}
-.startbtn:hover{background:var(--ve);transform:translateY(-1px)}
-.bnote{text-align:center;font-size:12px;color:var(--ts)}
-.ctabtn{display:block;width:100%;padding:20px 16px;background:var(--gold);color:#fff;border:none;border-radius:var(--r);font-size:17px;font-weight:600;font-family:'DM Sans',sans-serif;cursor:pointer;text-decoration:none;text-align:center;transition:all 0.2s;margin-bottom:8px;letter-spacing:0.01em;line-height:1.3;}
-.ctabtn:hover{background:#a06d08;transform:translateY(-1px)}
-.ctabtn.verde{background:var(--v)}.ctabtn.verde:hover{background:var(--ve)}
-.unlocktbtn{width:100%;padding:18px;background:#f0a020;color:#fff;border:none;border-radius:var(--r);font-size:16px;font-weight:600;font-family:'DM Sans',sans-serif;cursor:pointer;transition:all 0.2s;letter-spacing:0.02em;}
-.unlocktbtn:hover{background:#c9860a;transform:translateY(-1px)}
-.notnow{display:block;text-align:center;font-size:13px;color:var(--ts);text-decoration:underline;cursor:pointer;margin-top:14px;padding:4px;}
-
-/* ANALISANDO */
-.azwrap{text-align:center;padding:48px 0 32px}
-.azwrap h3{font-family:'Lora',serif;font-size:20px;color:var(--td);margin-bottom:8px;}
-.azwrap p{font-size:14px;color:var(--ts);margin-bottom:28px;line-height:1.6}
-.azrow{display:flex;align-items:center;gap:12px;margin-bottom:14px;}
-.azrow span{font-size:13px;color:var(--tm);width:175px;flex-shrink:0}
-.aztrack{flex:1;height:6px;background:var(--cd);border-radius:6px;overflow:hidden}
-.azfill{height:100%;background:var(--v);width:0;border-radius:6px;transition:width 1.3s cubic-bezier(.4,0,.2,1)}
-
-/* DESBLOQUEAR */
-.unlock-hdr{text-align:center;margin-bottom:20px;}
-.unlock-hdr h2{font-family:'Lora',serif;font-size:20px;font-weight:600;color:var(--td);line-height:1.4;margin-bottom:8px;}
-.unlock-hdr p{font-size:14px;color:var(--ts);line-height:1.5}
-.score-box{background:#fff;border:1px solid var(--bd);border-radius:var(--r);padding:18px;margin-bottom:16px;}
-.score-label{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;}
-.score-title{font-size:14px;font-weight:600;color:var(--td);}
-.score-num{font-family:'Lora',serif;font-size:24px;font-weight:600;color:#d85a30;}
-.score-track{height:12px;background:var(--cd);border-radius:12px;overflow:hidden;margin-bottom:6px;}
-.score-fill{height:100%;border-radius:12px;background:linear-gradient(90deg,#d85a30,#e87048);width:0;transition:width 1.5s cubic-bezier(.4,0,.2,1);}
-.score-note{font-size:12px;color:#d85a30;font-style:italic;}
-.locked-items{display:flex;flex-direction:column;gap:10px;margin-bottom:20px;}
-.locked-item{background:#fff;border:1px solid var(--bd);border-radius:var(--rs);padding:14px 16px;display:flex;align-items:center;gap:12px;font-size:14px;color:var(--tm);}
-.lock-icon{font-size:18px;flex-shrink:0;}
-.unlock-note{text-align:center;font-size:12px;color:var(--ts);margin-bottom:16px;}
-
-/* RESULTADO */
-.rsec{margin-bottom:18px}
-.card{background:#fff;border:1px solid var(--bd);border-radius:var(--r);padding:20px;box-shadow:0 2px 20px rgba(26,122,84,0.06);}
-.ppill{display:inline-block;font-size:12px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;padding:4px 12px;border-radius:20px;margin-bottom:10px;}
-.pint{background:#e6f0fb;color:#185fa5}
-.pest{background:#faeeda;color:#854f0b}
-.pinf{background:#faece7;color:#993c1d}
-.pmix{background:#f0e8f5;color:#6a3a9a}
-.rtitle{font-family:'Lora',serif;font-size:18px;font-weight:600;color:var(--td);margin-bottom:6px;line-height:1.4;}
-.rsubt{font-size:14px;color:var(--ts);margin-bottom:16px;line-height:1.5}
-.score2-box{background:var(--cr);border:1px solid var(--bd);border-radius:var(--rs);padding:14px;margin-bottom:14px;}
-.score2-label{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;}
-.score2-title{font-size:13px;font-weight:600;color:var(--td);}
-.score2-num{font-family:'Lora',serif;font-size:22px;font-weight:600;}
-.score2-track{height:10px;background:var(--cd);border-radius:10px;overflow:hidden;margin-bottom:4px;}
-.score2-fill{height:100%;border-radius:10px;transition:width 1.5s cubic-bezier(.4,0,.2,1);}
-.score2-note{font-size:11px;color:var(--ts);font-style:italic}
-.hormbox{background:var(--cr);border:1px solid var(--bd);border-radius:var(--rs);padding:14px;margin-top:14px;}
-.hormtitle{font-size:11px;font-weight:600;color:var(--ts);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:12px;}
-.hormrow{margin-bottom:12px}.hormrow:last-child{margin-bottom:0}
-.hormlbl{display:flex;justify-content:space-between;font-size:12px;color:var(--ts);margin-bottom:5px;}
-.hormtrack{height:9px;background:var(--cd);border-radius:9px;overflow:hidden;}
-.hormfill{height:100%;border-radius:9px;transition:width 1.6s cubic-bezier(.4,0,.2,1);}
-.hormnote{font-size:11px;color:var(--ts);margin-top:3px;font-style:italic}
-.diagbox{background:var(--vc);border-left:3px solid var(--v);border-radius:0 var(--rs) var(--rs) 0;padding:14px;margin-top:14px;}
-.diagbox h4{font-size:12px;font-weight:600;color:var(--ve);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px}
-.diagbox p{font-size:13px;color:var(--ve);line-height:1.6}
-.objbox{background:var(--goldbg);border:1px solid rgba(201,134,10,0.25);border-radius:var(--rs);padding:14px;margin-top:12px;}
-.objbox p{font-size:13px;color:#5a3c00;line-height:1.6}
-.issrow{display:flex;align-items:flex-start;gap:10px;padding:11px 0;border-bottom:1px solid var(--bd);font-size:14px;color:var(--td);}
-.issrow:last-child{border-bottom:none}
-.isx{color:#d85a30;font-weight:700;flex-shrink:0;font-size:15px;margin-top:1px}
-.bengrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.benitem{background:var(--cr);border:1px solid var(--bd);border-radius:var(--rs);padding:12px;}
-.bentitle{font-size:13px;font-weight:600;color:var(--td);margin-bottom:3px}
-.bendesc{font-size:12px;color:var(--ts);line-height:1.4}
-.compgrid{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--bd);border-radius:var(--r);overflow:hidden;}
-.compcol{padding:14px;}
-.compcol:first-child{background:#fff5f5;border-right:1px solid var(--bd);}
-.compcol:last-child{background:#f0faf4;}
-.comphead{font-size:12px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;margin-bottom:10px;text-align:center;}
-.compcol:first-child .comphead{color:#993c1d}
-.compcol:last-child .comphead{color:var(--ve)}
-.compitem{font-size:12px;line-height:1.4;margin-bottom:8px;color:var(--tm);}
-.compitem:last-child{margin-bottom:0}
-.cwrap{position:relative;overflow:hidden;border-radius:var(--r);}
-.ctrack{display:flex;transition:transform 0.4s cubic-bezier(.4,0,.2,1)}
-.cslide{min-width:100%;position:relative}
-.cslide img{width:100%;display:block;border-radius:var(--r) var(--r) 0 0;max-height:400px;object-fit:cover;}
-.ccaption{background:rgba(15,79,53,0.93);color:#fff;font-size:13px;padding:11px 14px;border-radius:0 0 var(--r) var(--r);font-weight:500;line-height:1.4;}
-.cnav{display:flex;justify-content:center;gap:7px;margin-top:10px;}
-.cdot{width:7px;height:7px;border-radius:50%;background:var(--bd);cursor:pointer;transition:background 0.2s;}
-.cdot.on{background:var(--v)}
-.carr{position:absolute;top:45%;transform:translateY(-50%);background:rgba(255,255,255,0.92);border:none;border-radius:50%;width:36px;height:36px;font-size:16px;cursor:pointer;z-index:2;display:flex;align-items:center;justify-content:center;color:var(--td);}
-.carr.prev{left:8px}.carr.next{right:8px}
-.cheader{font-size:13px;font-weight:600;color:var(--ve);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:10px;text-align:center;}
-.testcard{background:#fff;border:1px solid var(--bd);border-left:3px solid var(--vm);border-radius:0 var(--r) var(--r) 0;padding:16px 18px;}
-.testquote{font-family:'Lora',serif;font-size:15px;font-style:italic;color:var(--td);line-height:1.65;margin-bottom:10px;}
-.testname{font-size:12px;color:var(--ts);font-weight:500}
-.teststars{color:#f0a020;font-size:13px;margin-bottom:6px;letter-spacing:1px}
-.sstrip{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
-.sitem{background:#fff;border:1px solid var(--bd);border-radius:var(--rs);padding:10px;text-align:center;}
-.snum{font-family:'Lora',serif;font-size:18px;font-weight:600;color:var(--v);display:block;margin-bottom:2px;}
-.slbl{font-size:11px;color:var(--ts)}
-.persona{background:#fff;border:1px solid var(--bd);border-radius:var(--r);padding:18px;display:flex;gap:14px;align-items:flex-start;}
-.pinfo{flex:1}
-.pname{font-size:15px;font-weight:600;color:var(--td);margin-bottom:2px;}
-.prole{font-size:12px;color:var(--ts);margin-bottom:8px;}
-.pquote{font-family:'Lora',serif;font-size:13px;font-style:italic;color:var(--tm);line-height:1.6;border-left:2px solid var(--vm);padding-left:10px;}
-.urgbar{background:var(--lc);border:1px solid rgba(212,87,42,0.2);border-radius:var(--rs);padding:12px 16px;display:flex;align-items:center;gap:10px;font-size:13px;color:#7a3010;}
-.urgtimer{font-weight:700;color:var(--lo);font-size:16px;margin-left:auto;font-family:'Lora',serif;}
-.timebox{background:#fff;border:1px solid var(--bd);border-radius:var(--rs);padding:14px 16px;text-align:center;}
-.timebox p{font-size:12px;color:var(--ts);margin-bottom:4px}
-.timenum{font-family:'Lora',serif;font-size:30px;font-weight:600;color:var(--td);}
-.garhero{background:var(--vc);border:1.5px solid var(--vm);border-radius:var(--r);padding:16px 18px;display:flex;gap:12px;align-items:flex-start;}
-.garicon{font-size:28px;flex-shrink:0;}
-.gartext{flex:1}
-.gartitle{font-size:15px;font-weight:600;color:var(--ve);margin-bottom:4px;}
-.gardesc{font-size:13px;color:var(--tm);line-height:1.5}
-.ofertabox{background:#fff;border:2px solid var(--v);border-radius:var(--r);padding:22px;text-align:center;box-shadow:0 4px 28px rgba(26,122,84,0.14);}
-.otag{display:inline-block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;padding:3px 10px;border-radius:20px;margin-bottom:8px;background:var(--vc);color:var(--ve);}
-.otitle{font-family:'Lora',serif;font-size:17px;font-weight:600;color:var(--td);margin-bottom:4px;}
-.osub{font-size:13px;color:var(--ts);margin-bottom:14px}
-.olist{display:flex;flex-direction:column;gap:7px;margin-bottom:16px;text-align:left;}
-.orow{display:flex;align-items:flex-start;gap:8px;font-size:13px;color:var(--tm);line-height:1.4;}
-.ochk{color:var(--v);font-weight:700;flex-shrink:0;margin-top:1px;font-size:14px;}
-.oldprice{font-size:14px;color:var(--ts);text-decoration:line-through;margin-bottom:2px}
-.newprice{font-family:'Lora',serif;font-size:42px;font-weight:600;color:var(--v);line-height:1;margin-bottom:4px;}
-.parcel{font-size:13px;color:var(--ts);margin-bottom:6px;}
-.savebadge{display:inline-block;background:var(--goldbg);color:#6b4800;font-size:12px;font-weight:600;padding:4px 14px;border-radius:20px;margin-bottom:18px;border:1px solid rgba(201,134,10,0.2);}
-.secnote{font-size:12px;color:var(--ts);margin-top:10px;}
-.wppcard{background:#fff;border:1px solid var(--bd);border-radius:var(--r);overflow:hidden;margin-bottom:12px;}
-.wppcard img{width:100%;display:block;max-height:360px;object-fit:cover;}
-.wpplabel{padding:10px 14px;font-size:13px;color:var(--tm);line-height:1.4;border-top:1px solid var(--bd);}
-.wpplabel strong{color:var(--v);font-weight:600;}
-.urgline{font-size:12px;color:var(--lo);text-align:center;margin-top:6px;font-weight:500;}
-.divider{display:flex;align-items:center;gap:10px;margin:22px 0;font-size:12px;color:var(--ts);}
-.divider::before,.divider::after{content:'';flex:1;height:1px;background:var(--bd);}
-.footer{text-align:center;font-size:11px;color:var(--ts);margin-top:28px;line-height:1.7}
-</style>
-</head>
-<body>
-
-<!-- HEADER FIXO COM BARRA DE PROGRESSO -->
-<div class="qheader" id="topbar" style="display:none">
-  <span style="font-size:16px">&#127807;</span>
-  <span class="qheader-label">BARRIGA CHAPADA EM 7 DIAS</span>
-</div>
-<div style="height:4px;background:#0f4f35;display:none" id="progresswrap">
-  <div id="progressbar" style="height:100%;background:#f0a020;width:0;transition:width 0.5s ease;"></div>
-</div>
-
-<div class="wrap">
-<div class="topo"><div class="dot"></div>Barriga Chapada em 7 Dias<div class="dot"></div></div>
-
-<!-- ====== INTRO ====== -->
-<div class="step active" id="s0">
-  <div class="hdr">
-    <div class="badge"><span class="bdot"></span>Avaliacao gratuita &#8212; resultado personalizado na hora</div>
-    <h1>Descubra em 2 minutos por que sua barriga nao desinfla &#8212; <em>mesmo fazendo tudo certo</em></h1>
-    <p>Sem dieta maluca, sem sofrimento e sem efeito sanfona &#8212; mesmo depois dos 30</p>
-  </div>
-  <div class="mtr">
-    <div class="mc"><span class="mn">2 min</span><span class="ml">resultado imediato</span></div>
-    <div class="mc"><span class="mn">100%</span><span class="ml">gratuito</span></div>
-    <div class="mc"><span class="mn">12.400+</span><span class="ml">diagnosticos este mes</span></div>
-  </div>
-  <div style="background:var(--vc);border:1px solid var(--vm);border-radius:var(--r);padding:14px 16px;margin-bottom:20px;font-size:13px;color:var(--ve);text-align:center;">
-    +1.400 mulheres ja descobriram o protocolo certo para o seu perfil
-  </div>
-  <div style="background:#fff;border:1px solid var(--bd);border-radius:var(--r);overflow:hidden;margin-bottom:20px;">
-    <img src="t2.jpeg" alt="Resultado real" style="width:100%;display:block;max-height:200px;object-fit:cover;">
-    <div style="padding:10px 14px;font-size:13px;color:var(--tm);border-top:1px solid var(--bd)"><strong style="color:var(--v)">Paula</strong> &#8212; resultado real enviado no WhatsApp apos seguir o protocolo.</div>
-  </div>
-  <button class="startbtn" onclick="startQuiz()">DESCOBRIR MEU PROTOCOLO &#8594;</button>
-  <p class="bnote">Leva menos de 2 minutos &#183; Sem cadastro &#183; Resultado imediato</p>
-</div>
-
-<!-- ====== Q1: FAIXA ETARIA ====== -->
-<div class="step" id="s1">
-  <div class="qtransition">Antes de tudo, me conta uma coisa...</div>
-  <div class="qtext">Qual e a sua faixa etaria?</div>
-  <div class="qsub">Seu corpo depois dos 30 nao e o mesmo de antes &#8212; e nao deveria ser tratado igual. Este protocolo foi criado para mulheres que sentem que algo mudou e querem entender o porque.</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,1,'30a40')"><div class="oicon">&#127807;</div><div class="obody"><div class="omain">30 a 40 anos</div></div></div>
-    <div class="opt" onclick="pick(this,1,'41a50')"><div class="oicon">&#128293;</div><div class="obody"><div class="omain">41 a 50 anos</div></div></div>
-    <div class="opt" onclick="pick(this,1,'51a60')"><div class="oicon">&#129716;</div><div class="obody"><div class="omain">51 a 60 anos</div></div></div>
-    <div class="opt" onclick="pick(this,1,'60mais')"><div class="oicon">&#127876;</div><div class="obody"><div class="omain">Acima de 60 anos</div></div></div>
-  </div>
-  <div class="qstat">73% das mulheres acima dos 40 notam mudanca no corpo mesmo sem mudar a alimentacao</div>
-  <button class="nextbtn" id="b1" onclick="ir(2)">Continuar &#8594;</button>
-</div>
-
-<!-- ====== Q2: FREQUENCIA ====== -->
-<div class="step" id="s2">
-  <div class="qtransition">Entendido. Agora me diz...</div>
-  <div class="qtext">Com que frequencia sua barriga incha ao longo do dia?</div>
-  <div class="qsub">Escolha a opcao que mais combina com voce</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,2,'sempre')"><div class="oicon">&#128543;</div><div class="obody"><div class="omain">Quase sempre, do cafe da manha ate a noite</div></div></div>
-    <div class="opt" onclick="pick(this,2,'tarde')"><div class="oicon">&#127749;</div><div class="obody"><div class="omain">Piora ao longo do dia, especialmente a tarde</div><div class="ohint">Comeco bem e termino com barriga estufada</div></div></div>
-    <div class="opt" onclick="pick(this,2,'comer')"><div class="oicon">&#127373;</div><div class="obody"><div class="omain">Logo depois das refeicoes</div><div class="ohint">Inchaco aparece rapido apos comer</div></div></div>
-    <div class="opt" onclick="pick(this,2,'eventual')"><div class="oicon">&#128197;</div><div class="obody"><div class="omain">So em alguns dias, sem padrao claro</div></div></div>
-  </div>
-  <div class="qstat">68% das mulheres com inchaco diario relataram reducao visivel em 7 dias com o protocolo correto</div>
-  <button class="nextbtn" id="b2" onclick="ir(3)">Continuar &#8594;</button>
-</div>
-
-<!-- ====== Q3: PARTE DO CORPO ====== -->
-<div class="step" id="s3">
-  <div class="qtransition">Sabe aquela peca no guarda-roupa que voce adora mas evita usar?</div>
-  <div class="qtext">Qual parte do corpo mais te incomoda quando voce se olha no espelho?</div>
-  <div class="qsub">Mulheres com o mesmo perfil que o seu voltaram a usar tudo isso em 7 dias.</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,3,'barriga')"><div class="oicon">&#128293;</div><div class="obody"><div class="omain">Barriga e cintura que nao saem</div></div></div>
-    <div class="opt" onclick="pick(this,3,'corpo')"><div class="oicon">&#128580;</div><div class="obody"><div class="omain">Corpo inteiro &#8212; sinto que mudou tudo</div></div></div>
-    <div class="opt" onclick="pick(this,3,'energia')"><div class="oicon">&#9889;</div><div class="obody"><div class="omain">Falta de energia &#8212; me sinto esgotada</div></div></div>
-    <div class="opt" onclick="pick(this,3,'incerto')"><div class="oicon">&#128532;</div><div class="obody"><div class="omain">Nao consigo identificar o que mudou</div></div></div>
-  </div>
-  <div class="qstat">68% das mulheres que escolheram barriga relataram reducao visivel em 2 semanas</div>
-  <button class="nextbtn" id="b3" onclick="ir(4)">Continuar &#8594;</button>
-</div>
-
-<!-- ====== Q4: IMPACTO EMOCIONAL ====== -->
-<div class="step" id="s4">
-  <div class="qtransition">Isso afeta mais do que o corpo, ne?</div>
-  <div class="qtext">Das situacoes abaixo, qual te acontece com mais frequencia?</div>
-  <div class="qsub">Quando o corpo muda, a autoestima muda junto. Voce nao esta sozinha &#8212; e isso tem solucao.</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,4,'fotos')"><div class="oicon">&#128248;</div><div class="obody"><div class="omain">Evito fotos e me escondo nas roupas largas</div></div></div>
-    <div class="opt" onclick="pick(this,4,'roupa')"><div class="oicon">&#128507;</div><div class="obody"><div class="omain">Tenho roupas que nao uso porque nao fecham mais</div></div></div>
-    <div class="opt" onclick="pick(this,4,'cansada')"><div class="oicon">&#128564;</div><div class="obody"><div class="omain">Acordo cansada mesmo dormindo bastante</div></div></div>
-    <div class="opt" onclick="pick(this,4,'relacionamento')"><div class="oicon">&#128148;</div><div class="obody"><div class="omain">Me sinto menos bem comigo mesma e isso afeta tudo</div></div></div>
-  </div>
-  <div class="qstat">Voce nao esta sozinha &#8212; 7 em cada 10 mulheres se identificam com pelo menos uma dessas situacoes</div>
-  <button class="nextbtn" id="b4" onclick="ir(5)">Continuar &#8594;</button>
-</div>
-
-<!-- ====== Q5: INTESTINO ====== -->
-<div class="step" id="s5">
-  <div class="qtransition">Isso e fundamental para o seu diagnostico...</div>
-  <div class="qtext">Como e o seu intestino normalmente?</div>
-  <div class="qsub">Seja honesta &#8212; esta pergunta define o seu perfil intestinal com precisao.</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,5,'preso')"><div class="oicon">&#128308;</div><div class="obody"><div class="omain">Fico 2 dias ou mais sem ir ao banheiro</div><div class="ohint">Intestino preso com frequencia</div></div></div>
-    <div class="opt" onclick="pick(this,5,'irregular')"><div class="oicon">&#128993;</div><div class="obody"><div class="omain">Vou, mas sempre com esforco ou sensacao de incompleto</div></div></div>
-    <div class="opt" onclick="pick(this,5,'alternado')"><div class="oicon">&#128992;</div><div class="obody"><div class="omain">As vezes preso, as vezes solto demais</div></div></div>
-    <div class="opt" onclick="pick(this,5,'gases')"><div class="oicon">&#128168;</div><div class="obody"><div class="omain">Vou regularmente, mas com muitos gases e barulhos</div></div></div>
-  </div>
-  <div class="qstat">82% das mulheres com esse perfil intestinal responderam ao protocolo em menos de 5 dias</div>
-  <button class="nextbtn" id="b5" onclick="ir(6)">Continuar &#8594;</button>
-</div>
-
-<!-- ====== Q6: O QUE ACONTECE AO TENTAR ====== -->
-<div class="step" id="s6">
-  <div class="qtransition">Sei que voce ja tentou mudar isso antes...</div>
-  <div class="qtext">O que mais acontece quando voce tenta emagrecer?</div>
-  <div class="qsub">Nao e falta de forca de vontade. Se o peso sempre volta ou o resultado nao aparece, e sinal de que o metodo estava errado &#8212; nao voce.</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,6,'sanfona')"><div class="oicon">&#128257;</div><div class="obody"><div class="omain">O peso vai e volta &#8212; efeito sanfona constante</div></div></div>
-    <div class="opt" onclick="pick(this,6,'trava')"><div class="oicon">&#128274;</div><div class="obody"><div class="omain">Emagreco um pouco e trava &#8212; nao sai mais nada</div></div></div>
-    <div class="opt" onclick="pick(this,6,'tudo')"><div class="oicon">&#128533;</div><div class="obody"><div class="omain">Faco tudo certo e o resultado nao aparece</div></div></div>
-    <div class="opt" onclick="pick(this,6,'tempo')"><div class="oicon">&#9203;</div><div class="obody"><div class="omain">Nao consigo manter por falta de tempo ou praticidade</div></div></div>
-  </div>
-  <div class="qstat" style="color:#1a7a54;font-weight:600">Independente do que voce escolheu &#8212; todas essas situacoes tem a mesma causa intestinal</div>
-  <button class="nextbtn" id="b6" onclick="ir(7)">Continuar &#8594;</button>
-</div>
-
-<!-- ====== Q7: TENTATIVAS ====== -->
-<div class="step" id="s7">
-  <div class="qtransition">Voce ja considerou que pode ser o seu intestino te sabotando?</div>
-  <div class="qtext">Ja tentou alguma coisa especifica para o inchaco antes?</div>
-  <div class="qsub">Seja honesta &#8212; isso define qual protocolo funciona melhor para o seu caso</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,7,'dieta')"><div class="oicon">&#129367;</div><div class="obody"><div class="omain">Fiz dieta, mas o inchaco voltou logo depois</div></div></div>
-    <div class="opt" onclick="pick(this,7,'remedio')"><div class="oicon">&#128138;</div><div class="obody"><div class="omain">Tomei remedio ou suplemento, mas nao resolveu</div></div></div>
-    <div class="opt" onclick="pick(this,7,'cha')"><div class="oicon">&#127861;</div><div class="obody"><div class="omain">Experimentei chas caseiros, mas sem protocolo</div><div class="ohint">Resultado foi fraco ou nao durou</div></div></div>
-    <div class="opt" onclick="pick(this,7,'nada')"><div class="oicon">&#128588;</div><div class="obody"><div class="omain">Ainda nao tentei nada especifico</div></div></div>
-  </div>
-  <div class="qstat">Sim &#8212; sinto que meu intestino mudou e nao sei exatamente porque</div>
-  <button class="nextbtn" id="b7" onclick="ir(8)">Continuar &#8594;</button>
-</div>
-
-<!-- ====== Q8: MOTIVACAO ====== -->
-<div class="step" id="s8">
-  <div class="qtransition">Quase la! Ultima pergunta...</div>
-  <div class="qtext">Se voce pudesse mudar uma coisa no seu corpo agora, qual seria?</div>
-  <div class="qsub">O que voce quer de volta nao e so o peso. E a sensacao de se olhar no espelho e se reconhecer. Isso esta mais perto do que voce imagina.</div>
-  <div class="opts">
-    <div class="opt" onclick="pick(this,8,'barriga')"><div class="oicon">&#128293;</div><div class="obody"><div class="omain">Desinchar a barriga de vez</div></div></div>
-    <div class="opt" onclick="pick(this,8,'energia')"><div class="oicon">&#9889;</div><div class="obody"><div class="omain">Recuperar minha energia e disposicao</div></div></div>
-    <div class="opt" onclick="pick(this,8,'roupa')"><div class="oicon">&#128507;</div><div class="obody"><div class="omain">Voltar a usar as roupas que amo</div></div></div>
-    <div class="opt" onclick="pick(this,8,'conf')"><div class="oicon">&#10024;</div><div class="obody"><div class="omain">Me sentir bem comigo mesma novamente</div></div></div>
-  </div>
-  <div class="qstat">Quase la &#8212; sua resposta vai definir qual protocolo e ideal para voce</div>
-  <button class="nextbtn" id="b8" onclick="analisar()">Ver meu diagnostico &#8594;</button>
-</div>
-
-<!-- ====== ANALISANDO ====== -->
-<div class="step" id="s9">
-  <div class="azwrap">
-    <div style="font-size:38px;margin-bottom:16px">&#128300;</div>
-    <h3>Analisando seu perfil...</h3>
-    <p>Cruzando suas respostas com os padroes mais comuns de inchaco abdominal feminino para montar o seu protocolo</p>
-    <div>
-      <div class="azrow"><span>Retencao de liquidos</span><div class="aztrack"><div class="azfill" id="ba1"></div></div></div>
-      <div class="azrow"><span>Inflamacao intestinal</span><div class="aztrack"><div class="azfill" id="ba2"></div></div></div>
-      <div class="azrow"><span>Equilibrio intestinal</span><div class="aztrack"><div class="azfill" id="ba3"></div></div></div>
-      <div class="azrow"><span>Protocolo personalizado</span><div class="aztrack"><div class="azfill" id="ba4"></div></div></div>
-    </div>
-  </div>
-</div>
-
-<!-- ====== DESBLOQUEAR ====== -->
-<div class="step" id="s10">
-  <div class="unlock-hdr">
-    <h2>Identificamos por que sua barriga resiste &#8212; mesmo quando voce faz tudo certo &#128269;</h2>
-    <p>Seu diagnostico intestinal revelou o bloqueio especifico que esta impedindo o seu resultado</p>
-  </div>
-  <div class="score-box">
-    <div class="score-label">
-      <div class="score-title">Score de Saude Intestinal</div>
-      <div class="score-num" id="scoreNum">28/100</div>
-    </div>
-    <div class="score-track"><div class="score-fill" id="scoreFill"></div></div>
-    <div class="score-note" id="scoreNote">Inflamacao intestinal ativa</div>
-  </div>
-  <div class="locked-items">
-    <div class="locked-item"><span class="lock-icon">&#128274;</span>O mecanismo intestinal que esta acumulando toxinas na sua barriga</div>
-    <div class="locked-item"><span class="lock-icon">&#128274;</span>O protocolo de 7 dias para desinchar e nao voltar mais</div>
-    <div class="locked-item"><span class="lock-icon">&#128274;</span>Os chas e combinacoes que agem na inflamacao abdominal</div>
-    <div class="locked-item"><span class="lock-icon">&#128274;</span>O cardapio anti-inflamatorio para o seu perfil</div>
-  </div>
-  <div class="unlock-note">Diagnostico 100% personalizado baseado nas suas respostas</div>
-  <button class="unlocktbtn" onclick="desbloquear()">&#128274; DESBLOQUEAR MEU DIAGNOSTICO &#8212; GRATIS</button>
-</div>
-
-<!-- ====== RESULTADO ====== -->
-<div class="step" id="s11">
-
-  <div class="hdr" style="margin-bottom:18px">
-    <div class="badge"><span class="bdot"></span>Diagnostico completo</div>
-    <h2>Identificamos por que sua barriga nao sai &#8212; <em>mesmo quando voce faz tudo certo</em></h2>
-  </div>
-
-  <!-- PERFIL + SCORE -->
-  <div class="card rsec">
-    <div class="ppill" id="rpill">Perfil Inflamatorio</div>
-    <div class="rtitle" id="rtitle">Intestino inflamado por toxinas acumuladas</div>
-    <div class="rsubt" id="rsubt">Seu inchaco nao e falta de forca de vontade.</div>
-    <div class="score2-box">
-      <div class="score2-label">
-        <div class="score2-title">Score de Saude Intestinal</div>
-        <div class="score2-num" id="score2Num" style="color:#d85a30">28/100</div>
-      </div>
-      <div class="score2-track"><div class="score2-fill" id="score2Fill" style="width:0;background:#d85a30"></div></div>
-      <div class="score2-note" id="score2Note">Inflamacao intestinal ativa &#8212; necessita de reset urgente</div>
-    </div>
-    <div class="hormbox">
-      <div class="hormtitle">Seu equilibrio intestinal hoje vs em 7 dias</div>
-      <div class="hormrow">
-        <div class="hormlbl"><span>Seu ponto de partida agora</span><span>Equilibrado</span></div>
-        <div class="hormtrack"><div class="hormfill" id="hb1" style="width:0;background:#d85a30"></div></div>
-        <div class="hormnote" id="hn1">Inflamacao ativa &#8212; seu corpo esta retendo e acumulando</div>
-      </div>
-      <div class="hormrow">
-        <div class="hormlbl"><span>Onde voce vai estar em 7 dias</span><span>Equilibrado</span></div>
-        <div class="hormtrack"><div class="hormfill" id="hb2" style="width:0;background:var(--v)"></div></div>
-        <div class="hormnote">Inflamacao reduzida, metabolismo reativado, barriga desinchando</div>
-      </div>
-    </div>
-    <div class="diagbox">
-      <h4>O que encontramos no seu perfil</h4>
-      <p id="rdiag">Seu intestino esta sobrecarregado.</p>
-    </div>
-    <div class="objbox" id="objbox" style="display:none">
-      <p id="objtxt"></p>
-    </div>
-  </div>
-
-  <!-- PROBLEMAS -->
-  <div class="card rsec">
-    <div style="font-size:12px;font-weight:600;color:var(--ts);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:12px">Identificamos no seu perfil</div>
-    <div id="riss">
-      <div class="issrow"><span class="isx">&#10007;</span><span>Barriga que resiste mesmo fazendo dieta e exercicio</span></div>
-      <div class="issrow"><span class="isx">&#10007;</span><span>Roupas que voce ama mas nao consegue usar</span></div>
-      <div class="issrow"><span class="isx">&#10007;</span><span>Cansaco que nao passa nem dormindo</span></div>
-      <div class="issrow"><span class="isx">&#10007;</span><span>Peso que volta sempre que para qualquer protocolo</span></div>
-    </div>
-  </div>
-
-  <!-- CAROUSEL -->
-  <div class="rsec">
-    <div class="cheader">&#127942; Resultados reais de alunas no WhatsApp</div>
-    <div class="cwrap">
-      <button class="carr prev" onclick="cMove(-1)">&#8592;</button>
-      <button class="carr next" onclick="cMove(1)">&#8594;</button>
-      <div class="ctrack" id="ctrack">
-        <div class="cslide"><img src="t1.jpeg" alt="Camila resultado" loading="lazy"><div class="ccaption">Camila perdeu 10kg &#8212; mensagem real no WhatsApp</div></div>
-        <div class="cslide"><img src="t2.jpeg" alt="Paula resultado" loading="lazy"><div class="ccaption">Paula &#8212; antes e depois. Resultado visivel em dias</div></div>
-        <div class="cslide"><img src="t3.jpeg" alt="Marcia resultado" loading="lazy"><div class="ccaption">Marcia Regina: 12kg em 32 dias usando o protocolo</div></div>
-        <div class="cslide"><img src="t4.jpeg" alt="Marcela resultado" loading="lazy"><div class="ccaption">Marcela: agora me sentindo bem melhor!</div></div>
-        <div class="cslide"><img src="t5.jpeg" alt="Joana resultado" loading="lazy"><div class="ccaption">Joana: 11kg em 37 dias &#8212; fez o detox de 7 dias primeiro</div></div>
-        <div class="cslide"><img src="t6.jpeg" alt="Transformacao" loading="lazy"><div class="ccaption">Transformacao completa seguindo o protocolo</div></div>
-        <div class="cslide"><img src="t7.jpeg" alt="Zania resultado" loading="lazy"><div class="ccaption">Zania: comparou o antes e depois e se motivou de novo</div></div>
-      </div>
-    </div>
-    <div class="cnav" id="cnav"></div>
-  </div>
-
-  <!-- NUMEROS -->
-  <div class="sstrip rsec">
-    <div class="sitem"><span class="snum">12.400+</span><span class="slbl">diagnosticos este mes</span></div>
-    <div class="sitem"><span class="snum">12kg</span><span class="slbl">media perdida</span></div>
-    <div class="sitem"><span class="snum">7 dias</span><span class="slbl">para resultado</span></div>
-  </div>
-
-  <!-- COMPARATIVO -->
-  <div class="rsec">
-    <div style="font-size:13px;font-weight:600;color:var(--td);margin-bottom:10px;text-align:center">Voce se identifica com isso?</div>
-    <div class="compgrid">
-      <div class="compcol">
-        <div class="comphead">&#10007; Sem protocolo</div>
-        <div class="compitem">&#10007; Barriga que resiste mesmo fazendo tudo certo</div>
-        <div class="compitem">&#10007; Cansaco sem explicacao</div>
-        <div class="compitem">&#10007; Peso que volta sempre</div>
-        <div class="compitem">&#10007; Evitar fotos e roupas justas</div>
-      </div>
-      <div class="compcol">
-        <div class="comphead">&#10003; Com protocolo</div>
-        <div class="compitem">&#10003; Desinflama em 48 horas</div>
-        <div class="compitem">&#10003; Energia de volta</div>
-        <div class="compitem">&#10003; Resultado que se mantem</div>
-        <div class="compitem">&#10003; Sentir bem nas roupas</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- BENEFICIOS -->
-  <div class="card rsec">
-    <div style="font-size:14px;font-weight:600;color:var(--td);margin-bottom:14px">O que o protocolo vai fazer por voce</div>
-    <div class="bengrid">
-      <div class="benitem"><div class="bentitle">Desinchar em 48h</div><div class="bendesc">Chas detox que deflagram o intestino rapidamente</div></div>
-      <div class="benitem"><div class="bentitle" id="ben2t">Reset intestinal</div><div class="bendesc" id="ben2d">Combinacoes que eliminam gases e toxinas acumuladas</div></div>
-      <div class="benitem"><div class="bentitle">Protocolo 7 dias</div><div class="bendesc">Receitas matinais, tarde e noturnas passo a passo</div></div>
-      <div class="benitem"><div class="bentitle">Ingredientes simples</div><div class="bendesc">Tudo no mercado proximo. Sem suplementos caros</div></div>
-    </div>
-  </div>
-
-  <!-- DEPOIMENTO -->
-  <div class="testcard rsec">
-    <div class="teststars">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
-    <div class="testquote" id="rtestQ">Tentei varias dietas e nada resolvia o inchaco. Em 4 dias ja sentia a diferenca.</div>
-    <div class="testname" id="rtestN">Juliana M., 34 anos &#8212; Sao Paulo</div>
-  </div>
-
-  <!-- PERSONA -->
-  <div class="persona rsec">
-    <img src="dra-isabela.png" alt="Dra. Isabela Vitallis" style="width:72px;height:72px;border-radius:50%;object-fit:cover;object-position:center top;flex-shrink:0;border:2px solid var(--vm);">
-    <div class="pinfo">
-      <div class="pname">Dra. Isabela Vitallis</div>
-      <div class="prole">Nutricao Funcional &#183; Saude Intestinal Feminina</div>
-      <div class="pquote" id="pquote">O inchaco abdominal feminino quase sempre tem uma causa especifica e identificavel. Nao e sobre comer menos &#8212; e sobre dar ao intestino as ferramentas certas.</div>
-    </div>
-  </div>
-
-  <!-- URGENCIA COM HORA REAL -->
-  <div class="timebox rsec">
-    <p>&#9203; Sua analise personalizada esta reservada por:</p>
-    <div class="timenum" id="rtimer">14:58</div>
-  </div>
-  <div class="urgline rsec" id="urgline">Efetue a inscricao ate 23h47 de hoje &#8212; depois o preco pode voltar ao normal.</div>
-
-  <!-- GARANTIA -->
-  <div class="garhero rsec">
-    <div class="garicon">&#128737;</div>
-    <div class="gartext">
-      <div class="gartitle">Garantia total de 7 dias &#8212; risco zero</div>
-      <div class="gardesc">Se voce nao sentir resultado em 7 dias, devolvemos 100% do seu dinheiro. Sem perguntas, sem burocracia. A Hotmart processa imediatamente.</div>
-    </div>
-  </div>
-
-  <!-- OFERTA PERSONALIZADA -->
-  <div class="ofertabox rsec">
-    <div class="otag" id="ofertaTag">Protocolo para seu perfil</div>
-    <div class="otitle" id="ofertaTitulo">Barriga Chapada em 7 Dias</div>
-    <div class="osub" id="ofertaSub">O protocolo completo baseado no seu diagnostico</div>
-    <div class="olist">
-      <div class="orow"><span class="ochk">&#10003;</span><span id="oitem1">eBook com 30 receitas detox + protocolo 7 dias passo a passo</span></div>
-      <div class="orow"><span class="ochk">&#10003;</span><span>Bonus: 10 Receitas Detox Rapidas &#8212; R$ 27 gratis</span></div>
-      <div class="orow"><span class="ochk">&#10003;</span><span>Bonus: Guia de Alimentos Anti-Inchaco &#8212; R$ 23 gratis</span></div>
-      <div class="orow"><span class="ochk">&#10003;</span><span>Bonus: Cardapio Semanal Completo &#8212; R$ 19 gratis</span></div>
-      <div class="orow"><span class="ochk">&#10003;</span><span>Acesso imediato e vitalicio &#8212; comeca amanha cedo, pelo celular</span></div>
-    </div>
-    <div class="savebadge">Voce economiza R$ 67,10 hoje</div>
-    <div class="oldprice">De R$ 97,00</div>
-    <div class="newprice">R$ 29,90</div>
-    <div class="parcel">ou 3x de R$ 9,97 sem juros</div>
-    <a class="ctabtn" href="https://pay.hotmart.com/T93171913Y?checkoutMode=10" target="_blank" onclick="ev('InicioCheckout')">QUERO DESINCHAR MINHA BARRIGA DE VEZ &#8594;</a>
-    <div class="secnote">&#128274; Pagamento 100% seguro via Hotmart &#183; Acesso imediato</div>
-  </div>
-
-  <span class="notnow" onclick="notnow()">Nao posso agora</span>
-
-  <div class="divider">Quem ja usou e comprovou</div>
-
-  <div class="rsec">
-    <div class="wppcard"><img src="t1.jpeg" alt="Camila 10kg" loading="lazy"><div class="wpplabel"><strong>Camila</strong> &#8212; Perdeu 10kg. Mensagem enviada direto no WhatsApp.</div></div>
-    <div class="wppcard"><img src="t3.jpeg" alt="Marcia 12kg" loading="lazy"><div class="wpplabel"><strong>Marcia Regina</strong> &#8212; 12kg em 32 dias. Segue no programa ate hoje.</div></div>
-    <div class="wppcard"><img src="t5.jpeg" alt="Joana 11kg" loading="lazy"><div class="wpplabel"><strong>Joana Macedo</strong> &#8212; 11kg em 37 dias. Fez o detox de 7 dias primeiro.</div></div>
-    <div class="wppcard"><img src="t7.jpeg" alt="Zania resultado" loading="lazy"><div class="wpplabel"><strong>Zania</strong> &#8212; Comparou o antes e depois e a motivacao voltou imediatamente.</div></div>
-  </div>
-
-  <div class="garhero rsec">
-    <div class="garicon">&#128737;</div>
-    <div class="gartext">
-      <div class="gartitle">Garantia de 7 dias &#8212; sem risco</div>
-      <div class="gardesc">Nao sentiu resultado? 100% do dinheiro de volta. Sem perguntas.</div>
-    </div>
-  </div>
-  <div style="text-align:center;margin-bottom:8px;font-size:13px;color:var(--ts)">+12.400 mulheres ja transformaram a barriga este mes</div>
-  <a class="ctabtn verde" href="https://pay.hotmart.com/T93171913Y?checkoutMode=10" target="_blank" onclick="ev('InicioCheckout2')">QUERO DESINCHAR MINHA BARRIGA DE VEZ &#8594;</a>
-  <div style="text-align:center;font-size:12px;color:var(--ts);margin-top:6px">R$ 29,90 pagamento unico &#183; ou 3x de R$ 9,97 &#183; acesso imediato</div>
-  <div class="urgline" id="urgline2" style="margin-top:8px"></div>
-
-  <div class="footer">
-    Barriga Chapada em 7 Dias &#183; Produto digital<br>
-    Todos os direitos reservados &#183; Processado pela Hotmart<br>
-    Resultados podem variar de pessoa para pessoa
-  </div>
-
-</div>
-</div>
-
-<script>
-var RES = {};
-var tmr = null;
-var cIdx = 0;
-var cTotal = 7;
-var scoreVal = 28;
-
-function startQuiz() {
-  document.getElementById('topbar').style.display = 'flex';
-  document.getElementById('progresswrap').style.display = 'block';
-  ir(1);
-  ev('QuizInicio');
-}
-
-function updateProgress(n) {
-  var pct = Math.round((n / 8) * 100);
-  var bar = document.getElementById('progressbar');
-  if (bar) { bar.style.width = pct + '%'; }
-}
-
-function ir(n) {
-  var all = document.querySelectorAll('.step');
-  for (var i = 0; i < all.length; i++) {
-    all[i].classList.remove('active');
-  }
-  document.getElementById('s' + n).classList.add('active');
-  window.scrollTo(0, 0);
-  if (n >= 1 && n <= 8) { updateProgress(n); }
-}
-
-function pick(el, q, v) {
-  var siblings = el.parentNode.querySelectorAll('.opt');
-  for (var i = 0; i < siblings.length; i++) {
-    siblings[i].classList.remove('sel');
-  }
-  el.classList.add('sel');
-  RES['q' + q] = v;
-  var btn = document.getElementById('b' + q);
-  if (btn) { btn.classList.add('ok'); }
-}
-
-function calcScore() {
-  var base = 50;
-  var q1 = RES.q1 || '30a40';
-  var q5 = RES.q5 || 'gases';
-  var q6 = RES.q6 || 'sanfona';
-  if (q1 === '41a50') { base -= 6; }
-  if (q1 === '51a60') { base -= 10; }
-  if (q1 === '60mais') { base -= 14; }
-  if (q5 === 'preso') { base -= 22; }
-  if (q5 === 'irregular') { base -= 18; }
-  if (q5 === 'gases') { base -= 16; }
-  if (q5 === 'alternado') { base -= 12; }
-  if (q6 === 'sanfona') { base -= 4; }
-  if (q6 === 'trava') { base -= 3; }
-  if (q6 === 'tudo') { base -= 5; }
-  if (base < 18) { base = 18; }
-  if (base > 42) { base = 42; }
-  return base;
-}
-
-function analisar() {
-  ir(9);
-  ev('QuizCompleto');
-  scoreVal = calcScore();
-  setTimeout(function() { document.getElementById('ba1').style.width = '74%'; }, 200);
-  setTimeout(function() { document.getElementById('ba2').style.width = '82%'; }, 600);
-  setTimeout(function() { document.getElementById('ba3').style.width = '61%'; }, 1000);
-  setTimeout(function() { document.getElementById('ba4').style.width = '100%'; }, 1400);
-  setTimeout(function() { mostrarDesbloquear(); }, 3200);
-}
-
-function mostrarDesbloquear() {
-  var pct = scoreVal;
-  document.getElementById('scoreNum').textContent = pct + '/100';
-  document.getElementById('scoreNote').textContent = pct < 30 ? 'Inflamacao intestinal elevada' : pct < 40 ? 'Inflamacao intestinal ativa' : 'Desequilibrio intestinal moderado';
-  ir(10);
-  setTimeout(function() {
-    document.getElementById('scoreFill').style.width = pct + '%';
-  }, 300);
-}
-
-function desbloquear() {
-  resultado();
-}
-
-function resultado() {
-  var q5 = RES.q5 || 'gases';
-  var q1 = RES.q1 || '30a40';
-  var q4 = RES.q4 || 'roupa';
-  var q7 = RES.q7 || 'nada';
-  var q8 = RES.q8 || 'conf';
-
-  var pill, pillCls, titl, subt, diag, h1p, h2p, hn1;
-  var otag, otitp, osubt, b2t, b2d, pqt;
-  var scoreClr;
-
-  if (q5 === 'preso' || q5 === 'irregular') {
-    pill = 'Perfil Intestinal'; pillCls = 'ppill pint';
-    h1p = 18; h2p = 86; scoreClr = '#378add';
-    titl = 'Intestino congestionado bloqueando seu metabolismo';
-    subt = 'Seu inchaco vem de dentro: o intestino preso cria um ambiente inflamatorio que nenhuma dieta resolve sozinha.';
-    diag = 'O intestino preso faz com que toxinas fiquem circulando no organismo, causando inchaco, barriga dura e cansaco constante. Nao e falta de disciplina. E o intestino pedindo um reset urgente. Chas com acao depurativa especificos resolvem isso em poucos dias, sem remedio.';
-    hn1 = 'Intestino sobrecarregado bloqueando a eliminacao natural';
-    otag = 'Protocolo Intestinal - para o seu perfil';
-    otitp = 'Reset Intestinal em 7 Dias';
-    osubt = 'Protocolo especifico para intestino congestionado - combinacoes que desobstruem e desinflam rapidamente';
-    b2t = 'Desobstrucao intestinal';
-    b2d = 'Chas com acao depurativa que liberam o intestino em 24h';
-    pqt = 'O intestino preso nao e um problema simples de fibra. E um desequilibrio da microbiota que precisa de estimulos especificos. Esse e exatamente o perfil que mais responde rapido ao protocolo.';
-  } else if (q5 === 'gases') {
-    pill = 'Perfil Inflamatorio'; pillCls = 'ppill pinf';
-    h1p = 20; h2p = 83; scoreClr = '#d85a30';
-    titl = 'Microbiota desequilibrada gerando inflamacao continua';
-    subt = 'O excesso de gases indica fermentacao interna excessiva. Sua microbiota esta produzindo mais gas do que elimina, criando aquele inchaco que vai e volta sem explicacao.';
-    diag = 'O excesso de gases indica que bacterias fermentativas dominam sua flora intestinal. Elas produzem gas continuamente, criando inchaco que piora com certos alimentos, mesmo os saudaveis. Chas com propriedades anti-inflamatorias e carminativas quebram esse ciclo em poucos dias.';
-    hn1 = 'Microbiota desequilibrada gerando fermentacao e inchaco excessivos';
-    otag = 'Protocolo Anti-Inflamatorio - para o seu perfil';
-    otitp = 'Reset Anti-Inflamatorio em 7 Dias';
-    osubt = 'Protocolo especifico para microbiota desequilibrada - chas carminativos e anti-inflamatorios que eliminam gases e deflagram o intestino';
-    b2t = 'Eliminacao de gases';
-    b2d = 'Chas carminativos que reduzem a fermentacao intestinal em horas';
-    pqt = 'O inchaco por gases e o mais frustrante porque nada parece funcionar, nem a dieta saudavel. O problema nao e o que voce come, mas o que sua microbiota faz com o que voce come. Esse e o foco do protocolo.';
-  } else {
-    pill = 'Perfil Misto'; pillCls = 'ppill pmix';
-    h1p = 25; h2p = 78; scoreClr = '#7f77dd';
-    titl = 'Multiplas causas criando ciclo de inchaco variavel';
-    subt = 'A variacao entre dias bons e ruins e caracteristica do perfil misto. A flora intestinal esta instavel e responde de forma imprevisivel.';
-    diag = 'A alternancia entre dias bons e ruins indica instabilidade da microbiota intestinal combinada com fatores de retencao. O protocolo de 7 dias age nas multiplas causas simultaneamente, reequilibrando o ambiente interno de forma duradoura.';
-    hn1 = 'Instabilidade da microbiota criando inchaco imprevisivel';
-    otag = 'Protocolo Completo - para o seu perfil';
-    otitp = 'Reset Completo em 7 Dias';
-    osubt = 'Protocolo que age nas multiplas causas do seu inchaco variavel - reequilibra a flora e estabiliza o funcionamento do corpo';
-    b2t = 'Estabilizacao da flora';
-    b2d = 'Combinacoes que reequilibram a microbiota e tornam os dias previsiveis';
-    pqt = 'O perfil misto e o que mais precisa de um protocolo estruturado. Quando tem multiplas causas, tratar so uma nao resolve. O protocolo foi desenhado exatamente para agir em camadas.';
-  }
-
-  var issMap = {
-    fotos: 'Evitar fotos e se esconder nas roupas largas',
-    roupa: 'Roupas que voce ama mas nao consegue fechar',
-    cansada: 'Cansaco que nao passa mesmo dormindo bastante',
-    relacionamento: 'Autoestima afetada que impacta tudo ao redor'
+  // Só nome, e-mail, consentimento, origem e data. Nenhuma resposta de saúde.
+  const body = {
+    email_address: email,
+    fields: {
+      FirstName: nome || null,
+      Consentimento: consent ? "sim" : "nao",
+      Origem: String(b.utm_source || "direto").slice(0, 40),
+      DataQuiz: hoje,
+    },
+    tags: { "quiz-barriga": true, optin: consent },
+    status: "subscribed",
   };
 
-  var objMap = {
-    cha: 'Voce ja estava no caminho certo. O problema nao era o cha: era a combinacao e o horario errados. O protocolo usa combinacoes testadas na dose e no momento certo. Quem ja tentou cha tende a responder mais rapido porque o intestino ja reconhece os estimulos.',
-    dieta: 'Dieta sozinha nao resolve o inchaco de causa intestinal. Ela reduz o inchaco superficialmente mas nao trata a raiz, que e a microbiota desequilibrada. Por isso o inchaco volta assim que para. O protocolo ataca a causa, nao o sintoma.',
-    remedio: 'Remedios e suplementos tratam o sintoma mas raramente reequilibram a flora intestinal a longo prazo. O protocolo usa ingredientes naturais que alimentam a microbiota benefica. O resultado dura porque voce esta corrigindo o ambiente, nao mascarando o problema.',
-    nada: ''
+  const r = await eo(env, "PUT", `/lists/${env.EO_LIST_ID}/contacts`, body);
+  if (!r.ok) return json({ error: "emailoctopus", status: r.status, detail: await r.text() }, 502, cors);
+  return json({ ok: true }, 200, cors);
+}
+
+// ---------- /hotmart ----------
+async function hotmart(req, env) {
+  // Hotmart envia o hottok no cabeçalho X-HOTMART-HOTTOK
+  if (req.headers.get("X-HOTMART-HOTTOK") !== env.HOTTOK) return json({ error: "hottok" }, 401);
+
+  const p = await req.json();
+  const evento = p.event;
+  const email = String(p?.data?.buyer?.email || "").trim().toLowerCase();
+  if (!email) return json({ ok: true, skip: "sem_email" });
+
+  const mapa = {
+    PURCHASE_APPROVED: { cliente: true, "pix-pendente": false },
+    PURCHASE_COMPLETE: { cliente: true, "pix-pendente": false },
+    PURCHASE_BILLET_PRINTED: { "pix-pendente": true },
+    PURCHASE_DELAYED: { "pix-pendente": true },
+    PURCHASE_EXPIRED: { "pix-pendente": false },
+    PURCHASE_REFUNDED: { reembolso: true, cliente: false },
+    PURCHASE_CHARGEBACK: { reembolso: true, cliente: false },
   };
+  const tags = mapa[evento];
+  if (!tags) return json({ ok: true, skip: evento });
 
-  var testMap = {
-    conf: { q: 'Em 5 dias me olhei no espelho e me reconheci. Voltei a me sentir bem na minha propria pele depois de muito tempo.', n: 'Vania S., 41 anos - Rio de Janeiro' },
-    roupa: { q: 'Fui pegar uma calca que estava guardada ha 2 anos e consegui fechar. Chorei de emocao. O protocolo funciona mesmo.', n: 'Juliana M., 34 anos - Sao Paulo' },
-    barriga: { q: 'Em 4 dias usando o protocolo, ja sentia a diferenca. Na semana, a barriga tinha desinchado visivelmente.', n: 'Marcia T., 38 anos - Belo Horizonte' },
-    energia: { q: 'Alem de desinchar, a energia voltou. Nao fico mais arrastada no meio da tarde. Parece que o corpo acordou.', n: 'Carla B., 38 anos - Belo Horizonte' }
-  };
-
-  document.getElementById('rpill').className = pillCls;
-  document.getElementById('rpill').textContent = pill;
-  document.getElementById('rtitle').textContent = titl;
-  document.getElementById('rsubt').textContent = subt;
-  document.getElementById('rdiag').textContent = diag;
-  document.getElementById('score2Num').textContent = scoreVal + '/100';
-  document.getElementById('score2Num').style.color = scoreClr;
-  document.getElementById('score2Fill').style.background = scoreClr;
-  document.getElementById('hn1').textContent = hn1;
-  document.getElementById('ben2t').textContent = b2t;
-  document.getElementById('ben2d').textContent = b2d;
-  document.getElementById('pquote').textContent = pqt;
-  document.getElementById('ofertaTag').textContent = otag;
-  document.getElementById('ofertaTitulo').textContent = otitp;
-  document.getElementById('ofertaSub').textContent = osubt;
-
-  var iss2 = issMap[q4] || 'Inchaco persistente que nao cede mesmo nos dias de dieta';
-  document.getElementById('riss').innerHTML =
-    '<div class="issrow"><span class="isx">&#10007;</span><span>Barriga que resiste mesmo fazendo dieta e exercicio</span></div>' +
-    '<div class="issrow"><span class="isx">&#10007;</span><span>' + iss2 + '</span></div>' +
-    '<div class="issrow"><span class="isx">&#10007;</span><span>Cansaco que nao passa nem dormindo</span></div>' +
-    '<div class="issrow"><span class="isx">&#10007;</span><span>Peso que volta sempre que para qualquer protocolo</span></div>';
-
-  var objTxt = objMap[q7] || '';
-  if (objTxt) {
-    document.getElementById('objbox').style.display = 'block';
-    document.getElementById('objtxt').innerHTML = '<strong>Sobre sua experiencia anterior:</strong> ' + objTxt;
-  } else {
-    document.getElementById('objbox').style.display = 'none';
-  }
-
-  var ts = testMap[q8] || testMap.conf;
-  document.getElementById('rtestQ').textContent = ts.q;
-  document.getElementById('rtestN').textContent = ts.n;
-
-  var deadline = getDeadline();
-  var urgEl1 = document.getElementById('urgline');
-  var urgEl2 = document.getElementById('urgline2');
-  var urgMsg = 'Efetue a inscricao ate ' + deadline + ' de hoje &#8212; depois o preco pode voltar ao normal.';
-  if (urgEl1) { urgEl1.innerHTML = urgMsg; }
-  if (urgEl2) { urgEl2.innerHTML = urgMsg; }
-
-  ir(11);
-  setTimeout(function() {
-    document.getElementById('score2Fill').style.width = scoreVal + '%';
-    document.getElementById('hb1').style.width = h1p + '%';
-    document.getElementById('hb2').style.width = h2p + '%';
-  }, 400);
-
-  initCarousel();
-  startTimer(14 * 60 + 58);
-  ev('ResultadoExibido');
+  // Atualiza só quem já é lead do quiz (404 = comprou sem passar pelo quiz -> ignora)
+  const id = await md5(email);
+  const r = await eo(env, "PUT", `/lists/${env.EO_LIST_ID}/contacts/${id}`, { tags });
+  if (r.status === 404) return json({ ok: true, skip: "nao_e_lead" });
+  if (!r.ok) return json({ error: "emailoctopus", status: r.status }, 502);
+  return json({ ok: true, evento });
 }
 
-function getDeadline() {
-  var now = new Date();
-  var h = 23;
-  var m = now.getMinutes() < 30 ? 47 : 17;
-  return h + 'h' + (m < 10 ? '0' : '') + m;
+// ---------- utilidades ----------
+function eo(env, method, path, body) {
+  return fetch(EO + path, {
+    method,
+    headers: { Authorization: `Bearer ${env.EO_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
-function initCarousel() {
-  var nav = document.getElementById('cnav');
-  nav.innerHTML = '';
-  for (var i = 0; i < cTotal; i++) {
-    var d = document.createElement('div');
-    d.className = 'cdot' + (i === 0 ? ' on' : '');
-    (function(idx) {
-      d.onclick = function() { goSlide(idx); };
-    })(i);
-    nav.appendChild(d);
-  }
-  setSlide(0);
-  setInterval(function() { cMove(1); }, 4500);
-}
-function goSlide(n) { cIdx = n; setSlide(cIdx); }
-function cMove(dir) { cIdx = (cIdx + dir + cTotal) % cTotal; setSlide(cIdx); }
-function setSlide(n) {
-  document.getElementById('ctrack').style.transform = 'translateX(-' + (n * 100) + '%)';
-  var dots = document.querySelectorAll('.cdot');
-  for (var i = 0; i < dots.length; i++) {
-    dots[i].classList.toggle('on', i === n);
-  }
+async function md5(s) {
+  const buf = await crypto.subtle.digest("MD5", new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-function startTimer(total) {
-  if (tmr) { clearInterval(tmr); }
-  var t = total;
-  function tick() {
-    if (t <= 0) { clearInterval(tmr); return; }
-    t--;
-    var m = Math.floor(t / 60);
-    var s = t % 60;
-    var str = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
-    var e1 = document.getElementById('rtimer');
-    if (e1) { e1.textContent = str; }
-  }
-  tick();
-  tmr = setInterval(tick, 1000);
+function json(obj, status = 200, headers = {}) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
 }
-
-function notnow() {
-  var msg = 'Tem certeza? Sua analise personalizada so fica reservada enquanto voce estiver nesta pagina.';
-  if (window.confirm(msg)) {
-    window.location.href = 'https://pay.hotmart.com/T93171913Y?checkoutMode=10';
-  }
-}
-
-function ev(name) {
-  try { if (typeof fbq !== 'undefined') { fbq('track', name); } } catch(e) {}
-  try { if (typeof gtag !== 'undefined') { gtag('event', name); } } catch(e) {}
-}
-</script>
-</body>
-</html>
